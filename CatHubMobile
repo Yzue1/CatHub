@@ -1,4 +1,4 @@
---!--[[
+--[[
 	CatHub - black and grey UI for your own Roblox game
 	RightShift opens and closes the menu (rebind it in Settings).
 	Made by cat
@@ -117,28 +117,29 @@ local function isPress(input: InputObject): boolean
 		or input.UserInputType == Enum.UserInputType.Touch
 end
 
-local function isMove(input: InputObject): boolean
-	return input.UserInputType == Enum.UserInputType.MouseMovement
-		or input.UserInputType == Enum.UserInputType.Touch
-end
-
+-- follows one press: the mouse, or one particular finger
 local function draggable(handle: GuiObject, onStart, onDrag)
-	local active = false
+	local activeInput: InputObject? = nil
 	connect(handle.InputBegan, function(input)
 		if isPress(input) then
-			active = true
+			activeInput = input
 			onStart(input.Position)
 			local ended
 			ended = input.Changed:Connect(function()
 				if input.UserInputState == Enum.UserInputState.End then
-					active = false
+					activeInput = nil
 					ended:Disconnect()
 				end
 			end)
 		end
 	end)
 	connect(UserInputService.InputChanged, function(input)
-		if active and isMove(input) then
+		if not activeInput then
+			return
+		end
+		local mouse = activeInput.UserInputType == Enum.UserInputType.MouseButton1
+			and input.UserInputType == Enum.UserInputType.MouseMovement
+		if mouse or input == activeInput then
 			onDrag(input.Position)
 		end
 	end)
@@ -833,7 +834,7 @@ local function addDropdown(section, name, options, default, callback)
 	holder.AutomaticSize = Enum.AutomaticSize.Y
 	list(holder, 3)
 	label({ Text = name, Size = UDim2.new(1, 0, 0, 14), Parent = holder })
-	local head = button({ Text = default, LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 22), Parent = holder })
+	local head = button({ Text = default, LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 22 + TOUCH), Parent = holder })
 	stroke(head)
 	local menu = create("Frame", {
 		AutomaticSize = Enum.AutomaticSize.Y,
@@ -861,7 +862,7 @@ local function addDropdown(section, name, options, default, callback)
 end
 
 local function addTextbox(section: Frame, placeholder: string, callback: (string) -> ())
-	local holder = row(section, 24)
+	local holder = row(section, 24 + TOUCH)
 	local box = create("TextBox", {
 		BackgroundColor3 = Theme.Element,
 		BorderSizePixel = 0,
@@ -969,13 +970,19 @@ local controls -- Roblox's control module, reads the mobile thumbstick
 local touchVertical = 0
 
 task.spawn(function()
-	local module = player:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule", 10)
-	if module then
-		controls = require(module):GetControls()
+	local ok, result = pcall(function()
+		local scripts = player:WaitForChild("PlayerScripts")
+		return require(scripts:WaitForChild("PlayerModule", 10)):GetControls()
+	end)
+	if ok then
+		controls = result
+	else
+		warn("CatHub: thumbstick controls failed to load:", result)
 	end
 end)
 
 local function stopFly()
+	touchVertical = 0
 	if bodyVelocity then
 		bodyVelocity:Destroy()
 		bodyVelocity = nil
@@ -1045,9 +1052,14 @@ local function updateFly()
 		end
 	end
 
-	if MOBILE then
+	if UserInputService.TouchEnabled then
 		local move = if controls then controls:GetMoveVector() else Vector3.zero
 		moveDirection += right * move.X - forward * move.Z + Vector3.new(0, touchVertical, 0)
+	end
+
+	-- stops combined inputs from going faster than Fly Speed
+	if moveDirection.Magnitude > 1 then
+		moveDirection = moveDirection.Unit
 	end
 
 	bodyVelocity.Velocity = bodyVelocity.Velocity:Lerp(moveDirection * flySpeed, smoothness)
@@ -1056,7 +1068,7 @@ end
 
 -- hold-to-rise and hold-to-drop buttons for touch screens
 local flyButtons = {}
-if MOBILE then
+if UserInputService.TouchEnabled then
 	for index, info in { { "UP", 1 }, { "DN", -1 } } do
 		local hold = button({
 			Text = info[1],
