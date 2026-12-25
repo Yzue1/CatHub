@@ -1423,6 +1423,91 @@ connect(player.CharacterAdded, function(character)
 	applyMovement()
 end)
 
+---------------------------------------------------------------- CFrame speed, CFrame jump, noclip
+
+local extras = addSection(playerTab.left, "CFrame & Noclip")
+
+local cfSpeedOn, cfSpeed = false, 40
+local cfJumpOn, cfJumpHeight, cfRise = false, 15, 0 -- cfRise = studs left to climb
+local noclip = false
+local noclipped: { [BasePart]: boolean } = {} -- parts we switched off, to restore later
+
+addToggle(extras, "CFrame Speed", false, function(value)
+	cfSpeedOn = value
+end)
+addSlider(extras, "Extra Speed", 5, 200, 40, 5, "", function(value)
+	cfSpeed = value
+end)
+addToggle(extras, "CFrame Jump", false, function(value)
+	cfJumpOn = value
+	cfRise = 0
+end)
+addSlider(extras, "Jump Height", 5, 100, 15, 1, "", function(value)
+	cfJumpHeight = value
+end)
+
+local setNoclip = addToggle(extras, "Noclip", false, function(value)
+	noclip = value
+	if not value then
+		for part in noclipped do
+			part.CanCollide = true
+		end
+		table.clear(noclipped)
+	end
+end)
+addKeybind(extras, "Noclip Key", Enum.KeyCode.N, false, function()
+	setNoclip(not noclip)
+end)
+
+-- fires for the space bar and the mobile jump button
+connect(UserInputService.JumpRequest, function()
+	local h = humanoid()
+	if cfJumpOn and not flying and cfRise <= 0 and h and h.Health > 0 and h.FloorMaterial ~= Enum.Material.Air then
+		cfRise = cfJumpHeight
+	end
+end)
+
+connect(player.CharacterAdded, function()
+	cfRise = 0
+	table.clear(noclipped)
+end)
+
+connect(RunService.PreSimulation, function(dt)
+	local character = player.Character
+	if not character then
+		return
+	end
+
+	if noclip then
+		for _, part in character:GetDescendants() do
+			if part:IsA("BasePart") and part.CanCollide then
+				noclipped[part] = true
+				part.CanCollide = false
+			end
+		end
+	end
+
+	local h = humanoid()
+	local root = h and h.RootPart
+	if not root or h.Health <= 0 or flying then
+		cfRise = 0
+		return
+	end
+
+	-- MoveDirection covers both WASD and the thumbstick
+	if cfSpeedOn then
+		root.CFrame += h.MoveDirection * cfSpeed * dt
+	end
+
+	if cfRise > 0 then
+		local step = math.min(cfRise, 60 * dt)
+		cfRise -= step
+		root.CFrame += Vector3.new(0, step, 0)
+		local velocity = root.AssemblyLinearVelocity
+		root.AssemblyLinearVelocity = Vector3.new(velocity.X, 0, velocity.Z)
+	end
+end)
+
 ---------------------------------------------------------------- menu: Visuals
 
 local players = addSection(visualsTab.left, "Players")
@@ -1616,6 +1701,7 @@ addParagraph(credits, "Made by", "Discord: ueyo.\nRoblox: Catz_M30W")
 
 local danger = addSection(settingsTab.left, "Unload")
 addButton(danger, "Unload CatHub", function()
+	setNoclip(false)
 	stopFly()
 	stopDance()
 	highlightFolder:Destroy()
