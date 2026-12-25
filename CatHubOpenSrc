@@ -1,0 +1,1603 @@
+--[[
+	CatHub - black and grey UI for your own Roblox game
+	RightShift opens and closes the menu (rebind it in Settings).
+	Made by cat
+]]
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+
+local player = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+
+local Theme = {
+	Background = Color3.fromRGB(12, 12, 12),
+	Panel = Color3.fromRGB(20, 20, 20),
+	Element = Color3.fromRGB(30, 30, 30),
+	Border = Color3.fromRGB(48, 48, 48),
+	Accent = Color3.fromRGB(135, 135, 135),
+	Text = Color3.fromRGB(230, 230, 230),
+	Muted = Color3.fromRGB(140, 140, 140),
+}
+local FONT = Enum.Font.Code
+
+---------------------------------------------------------------- helpers
+
+local connections: { RBXScriptConnection } = {}
+local function connect(signal: RBXScriptSignal, fn): RBXScriptConnection
+	local connection = signal:Connect(fn)
+	table.insert(connections, connection)
+	return connection
+end
+
+local function create(className: string, props: { [string]: any }): any
+	local object: any = Instance.new(className)
+	for key, value in props do
+		if key ~= "Parent" then
+			object[key] = value
+		end
+	end
+	object.Parent = props.Parent
+	return object
+end
+
+local function merge(base, extra)
+	for key, value in extra do
+		base[key] = value
+	end
+	return base
+end
+
+local function stroke(parent: Instance, color: Color3?, thickness: number?): UIStroke
+	return create("UIStroke", {
+		Color = color or Theme.Border,
+		Thickness = thickness or 1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		Parent = parent,
+	})
+end
+
+local function corner(parent: Instance, radius: number)
+	create("UICorner", { CornerRadius = UDim.new(0, radius), Parent = parent })
+end
+
+local function list(parent: Instance, gap: number, direction: Enum.FillDirection?)
+	create("UIListLayout", {
+		Padding = UDim.new(0, gap),
+		FillDirection = direction or Enum.FillDirection.Vertical,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Parent = parent,
+	})
+end
+
+local function padding(parent: Instance, amount: number)
+	local size = UDim.new(0, amount)
+	create("UIPadding", {
+		PaddingTop = size,
+		PaddingBottom = size,
+		PaddingLeft = size,
+		PaddingRight = size,
+		Parent = parent,
+	})
+end
+
+local function tween(object: Instance, goal: { [string]: any }, duration: number?)
+	TweenService:Create(object, TweenInfo.new(duration or 0.15, Enum.EasingStyle.Quad), goal):Play()
+end
+
+local function label(props): TextLabel
+	return create("TextLabel", merge({
+		BackgroundTransparency = 1,
+		Font = FONT,
+		TextColor3 = Theme.Text,
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, props))
+end
+
+local function button(props): TextButton
+	return create("TextButton", merge({
+		AutoButtonColor = false,
+		BackgroundColor3 = Theme.Element,
+		BorderSizePixel = 0,
+		Font = FONT,
+		TextColor3 = Theme.Text,
+		TextSize = 13,
+	}, props))
+end
+
+local function isPress(input: InputObject): boolean
+	return input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch
+end
+
+local function isMove(input: InputObject): boolean
+	return input.UserInputType == Enum.UserInputType.MouseMovement
+		or input.UserInputType == Enum.UserInputType.Touch
+end
+
+local function draggable(handle: GuiObject, onStart, onDrag)
+	local active = false
+	connect(handle.InputBegan, function(input)
+		if isPress(input) then
+			active = true
+			onStart(input.Position)
+			local ended
+			ended = input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					active = false
+					ended:Disconnect()
+				end
+			end)
+		end
+	end)
+	connect(UserInputService.InputChanged, function(input)
+		if active and isMove(input) then
+			onDrag(input.Position)
+		end
+	end)
+end
+
+local function humanoid(): Humanoid?
+	local character = player.Character
+	return character and character:FindFirstChildOfClass("Humanoid")
+end
+
+---------------------------------------------------------------- root and LED border
+
+local gui: ScreenGui = create("ScreenGui", {
+	Name = "CatHub",
+	ResetOnSpawn = false,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	Parent = player:WaitForChild("PlayerGui"),
+})
+
+local LED = {
+	Enabled = true,
+	Preset = "Grey",
+	Custom = { 150, 150, 150 },
+	Speed = 90, -- degrees per second
+	Style = "Waves", -- look of the main window border
+	Height = 8,
+	Count = 24,
+	Thickness = 3,
+}
+local PRESETS = {
+	Grey = Color3.fromRGB(210, 210, 210),
+	White = Color3.fromRGB(255, 255, 255),
+	Red = Color3.fromRGB(255, 70, 70),
+	Blue = Color3.fromRGB(70, 140, 255),
+	Green = Color3.fromRGB(70, 230, 120),
+	Purple = Color3.fromRGB(170, 90, 255),
+}
+
+local glows = {}
+local shooting = true
+local SPREAD = 14 -- how far the glow shoots out, in pixels
+local BIG_SPREAD = 36 -- the main window
+
+local function addGlow(parent: Instance, big: boolean?)
+	local edge = stroke(parent, Color3.new(1, 1, 1), if big then 5 else 2)
+	edge.Transparency = if big then 0.1 else 0.35
+	local gradient = create("UIGradient", { Parent = edge })
+
+	local waves = {}
+	for index = 1, (if big then 3 else 2) do
+		local frame = create("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundTransparency = 1,
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromScale(1, 1),
+			Parent = parent,
+		})
+		corner(frame, if big then 24 else 8)
+		waves[index] = { frame = frame, stroke = stroke(frame, Color3.new(1, 1, 1), if big then 6 else 2) }
+	end
+	table.insert(glows, { stroke = edge, gradient = gradient, waves = waves, big = big })
+end
+
+local function ledColor(): Color3
+	if LED.Preset == "Rainbow" then
+		return Color3.fromHSV((os.clock() * 0.1) % 1, 0.7, 1)
+	elseif LED.Preset == "Custom" then
+		return Color3.fromRGB(LED.Custom[1], LED.Custom[2], LED.Custom[3])
+	end
+	return PRESETS[LED.Preset] or PRESETS.Grey
+end
+
+local ledAngle = 0
+local function updateGlow(dt: number)
+	ledAngle = (ledAngle + LED.Speed * dt) % 360
+	local color = if LED.Enabled then ledColor() else Theme.Border
+	local sequence = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, color),
+		ColorSequenceKeypoint.new(0.35, Theme.Border),
+		ColorSequenceKeypoint.new(0.65, Theme.Border),
+		ColorSequenceKeypoint.new(1, color),
+	})
+	-- the main window keeps more of its edge lit
+	local wide = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, color),
+		ColorSequenceKeypoint.new(0.4, color),
+		ColorSequenceKeypoint.new(0.5, Theme.Border),
+		ColorSequenceKeypoint.new(0.6, color),
+		ColorSequenceKeypoint.new(1, color),
+	})
+	for i = #glows, 1, -1 do
+		local glow = glows[i]
+		if not glow.stroke.Parent or not glow.stroke:IsDescendantOf(gui) then
+			table.remove(glows, i)
+			continue
+		end
+		glow.gradient.Color = if glow.big then wide else sequence
+		glow.gradient.Rotation = ledAngle
+		if glow.big then
+			glow.stroke.Thickness = if LED.Style == "Heartbeat" then 5 else 2
+		end
+		for index, wave in glow.waves do
+			-- each wave grows from the border and fades, half a cycle apart
+			local progress = (os.clock() * 0.6 + index / #glow.waves) % 1
+			local size = progress * (if glow.big then BIG_SPREAD else SPREAD) * 2
+			wave.frame.Visible = shooting and LED.Enabled and (not glow.big or LED.Style == "Heartbeat")
+			wave.frame.Size = UDim2.new(1, size, 1, size)
+			wave.stroke.Color = color
+			local start = if glow.big then 0.2 else 0.45
+			wave.stroke.Transparency = start + (1 - start) * progress
+		end
+	end
+end
+
+---------------------------------------------------------------- notifications
+
+local noteHolder = create("Frame", {
+	BackgroundTransparency = 1,
+	AnchorPoint = Vector2.new(1, 1),
+	Position = UDim2.new(1, -12, 1, -12),
+	Size = UDim2.new(0, 260, 1, -24),
+	Parent = gui,
+})
+create("UIListLayout", {
+	Padding = UDim.new(0, 6),
+	SortOrder = Enum.SortOrder.LayoutOrder,
+	VerticalAlignment = Enum.VerticalAlignment.Bottom, -- newest sits at the bottom
+	Parent = noteHolder,
+})
+
+local noteCount = 0
+local function notify(text: string, duration: number?)
+	if not gui.Parent then
+		return
+	end
+	noteCount += 1
+	local slot = create("Frame", {
+		BackgroundTransparency = 1,
+		LayoutOrder = noteCount,
+		Size = UDim2.new(1, 0, 0, 28),
+		Parent = noteHolder,
+	})
+	local note = label({
+		Text = "  " .. text,
+		BackgroundColor3 = Theme.Panel,
+		BackgroundTransparency = 0,
+		Position = UDim2.fromOffset(290, 0),
+		Size = UDim2.fromScale(1, 1),
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Parent = slot,
+	})
+	stroke(note, Theme.Accent)
+	tween(note, { Position = UDim2.new() }, 0.3)
+	task.delay(duration or 3, function()
+		tween(note, { Position = UDim2.fromOffset(290, 0) }, 0.3)
+		task.wait(0.35)
+		slot:Destroy()
+	end)
+end
+
+local function joinAlert(other: Player)
+	if not gui.Parent then
+		return
+	end
+	noteCount += 1
+	local slot = create("Frame", {
+		BackgroundTransparency = 1,
+		LayoutOrder = noteCount,
+		Size = UDim2.new(1, 0, 0, 56),
+		Parent = noteHolder,
+	})
+	local alert = create("Frame", {
+		BackgroundColor3 = Theme.Panel,
+		BorderSizePixel = 0,
+		Position = UDim2.fromOffset(300, 0),
+		Size = UDim2.fromScale(1, 1),
+		Parent = slot,
+	})
+	corner(alert, 6)
+	stroke(alert)
+	local picture = create("ImageLabel", {
+		BackgroundColor3 = Theme.Element,
+		BorderSizePixel = 0,
+		Position = UDim2.fromOffset(8, 8),
+		Size = UDim2.fromOffset(40, 40),
+		Parent = alert,
+	})
+	corner(picture, 20)
+	label({ Text = "New player joined", TextColor3 = Theme.Muted, TextSize = 12,
+		Position = UDim2.fromOffset(58, 9), Size = UDim2.new(1, -66, 0, 16), Parent = alert })
+	label({ Text = `{other.DisplayName} (@{other.Name})`, TextTruncate = Enum.TextTruncate.AtEnd,
+		Position = UDim2.fromOffset(58, 29), Size = UDim2.new(1, -66, 0, 18), Parent = alert })
+	task.spawn(function()
+		local ok, image = pcall(function()
+			return Players:GetUserThumbnailAsync(other.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+		end)
+		if ok and picture.Parent then
+			picture.Image = image
+		end
+	end)
+	tween(alert, { Position = UDim2.new() }, 0.3)
+	task.delay(5, function()
+		tween(alert, { Position = UDim2.fromOffset(300, 0) }, 0.3)
+		task.wait(0.35)
+		slot:Destroy()
+	end)
+end
+
+---------------------------------------------------------------- watermark, debug, player card
+
+local watermark = label({
+	BackgroundColor3 = Theme.Panel,
+	BackgroundTransparency = 0,
+	Position = UDim2.fromOffset(12, 12),
+	Size = UDim2.fromOffset(240, 24),
+	Text = "CatHub",
+	TextXAlignment = Enum.TextXAlignment.Center,
+	Parent = gui,
+})
+addGlow(watermark)
+
+local debugLabel = label({
+	AnchorPoint = Vector2.new(0.5, 0),
+	BackgroundColor3 = Theme.Panel,
+	BackgroundTransparency = 0.2,
+	Position = UDim2.new(0.5, 0, 0, 12),
+	Size = UDim2.fromOffset(330, 22),
+	Text = "",
+	TextXAlignment = Enum.TextXAlignment.Center,
+	Visible = false,
+	Parent = gui,
+})
+
+local card = create("Frame", {
+	AnchorPoint = Vector2.new(0, 1),
+	BackgroundColor3 = Theme.Panel,
+	BorderSizePixel = 0,
+	Position = UDim2.new(0, 12, 1, -12),
+	Size = UDim2.fromOffset(220, 64),
+	Parent = gui,
+})
+corner(card, 6)
+addGlow(card)
+
+local avatar = create("ImageLabel", {
+	BackgroundColor3 = Theme.Element,
+	BorderSizePixel = 0,
+	Position = UDim2.fromOffset(8, 8),
+	Size = UDim2.fromOffset(48, 48),
+	Parent = card,
+})
+corner(avatar, 24)
+label({
+	Text = player.DisplayName,
+	Position = UDim2.fromOffset(66, 14),
+	Size = UDim2.new(1, -74, 0, 18),
+	TextSize = 15,
+	TextTruncate = Enum.TextTruncate.AtEnd,
+	Parent = card,
+})
+label({
+	Text = "@" .. player.Name,
+	TextColor3 = Theme.Muted,
+	Position = UDim2.fromOffset(66, 34),
+	Size = UDim2.new(1, -74, 0, 16),
+	TextTruncate = Enum.TextTruncate.AtEnd,
+	Parent = card,
+})
+task.spawn(function()
+	local ok, image = pcall(function()
+		return Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+	end)
+	if ok then
+		avatar.Image = image
+	end
+end)
+
+---------------------------------------------------------------- window
+
+local panels: { GuiObject } = {} -- affected by the UI Opacity slider
+
+local window = create("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	BackgroundColor3 = Theme.Background,
+	BorderSizePixel = 0,
+	Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(540, 500),
+	Parent = gui,
+})
+corner(window, 18)
+addGlow(window, true)
+table.insert(panels, window)
+
+-- wavy ring: short line segments that follow a rounded rectangle around the window
+local WIDTH, HEIGHT, RADIUS, SEGMENTS = 540, 500, 18, 320
+local straightX, straightY, arc = WIDTH - RADIUS * 2, HEIGHT - RADIUS * 2, math.pi / 2 * RADIUS
+local PERIMETER = straightX * 2 + straightY * 2 + arc * 4
+
+-- returns the point at a distance along the edge, and the outward direction there
+local function edgePoint(distance: number): (Vector2, Vector2)
+	local sides = {
+		{ straightX, Vector2.new(RADIUS, 0), Vector2.new(1, 0), Vector2.new(WIDTH - RADIUS, RADIUS), -90 },
+		{ straightY, Vector2.new(WIDTH, RADIUS), Vector2.new(0, 1), Vector2.new(WIDTH - RADIUS, HEIGHT - RADIUS), 0 },
+		{ straightX, Vector2.new(WIDTH - RADIUS, HEIGHT), Vector2.new(-1, 0), Vector2.new(RADIUS, HEIGHT - RADIUS), 90 },
+		{ straightY, Vector2.new(0, HEIGHT - RADIUS), Vector2.new(0, -1), Vector2.new(RADIUS, RADIUS), 180 },
+	}
+	for _, side in sides do
+		local length, start, direction, centre, angle = side[1], side[2], side[3], side[4], side[5]
+		if distance <= length then
+			return start + direction * distance, Vector2.new(direction.Y, -direction.X)
+		end
+		distance -= length
+		if distance <= arc then
+			local a = math.rad(angle) + distance / RADIUS
+			local normal = Vector2.new(math.cos(a), math.sin(a))
+			return centre + normal * RADIUS, normal
+		end
+		distance -= arc
+	end
+	return Vector2.new(RADIUS, 0), Vector2.new(0, -1)
+end
+
+local function createRing()
+	local segments = {}
+	for i = 1, SEGMENTS do
+		segments[i] = create("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BorderSizePixel = 0,
+			Visible = false,
+			Parent = window,
+		})
+	end
+	return segments
+end
+local rings = { createRing(), createRing() }
+local wavePhase = 0
+
+local function updateRing(dt: number)
+	wavePhase += dt * LED.Speed / 30
+	local style = LED.Style
+	local color = ledColor()
+	local height = if style == "Chasing Lights" then 0 else LED.Height
+	for layer, segments in rings do
+		local shown = LED.Enabled
+			and (style == "Waves" or style == "Chasing Lights" or style == "Double Waves")
+			and (layer == 1 or style == "Double Waves")
+		local function at(index: number): Vector2
+			local ratio = index / SEGMENTS
+			local point, normal = edgePoint(ratio * PERIMETER)
+			local wave = math.sin(ratio * math.pi * 2 * LED.Count - wavePhase + (layer - 1) * math.pi)
+			return point + normal * (height + 3 + wave * height)
+		end
+		local previous = if shown then at(0) else Vector2.zero
+		for i, segment in segments do
+			segment.Visible = shown
+			if not shown then
+				continue
+			end
+			local point = at(i)
+			local middle, delta = (previous + point) / 2, point - previous
+			segment.Position = UDim2.fromOffset(middle.X, middle.Y)
+			segment.Size = UDim2.fromOffset(delta.Magnitude + 2, LED.Thickness)
+			segment.Rotation = math.deg(math.atan2(delta.Y, delta.X))
+			local tint = color
+			if LED.Preset == "Rainbow" then
+				tint = Color3.fromHSV((i / SEGMENTS + os.clock() * 0.1) % 1, 0.7, 1)
+			end
+			segment.BackgroundColor3 = tint
+			segment.BackgroundTransparency = if style == "Chasing Lights"
+				then 0.95 * ((i / SEGMENTS * 6 - wavePhase / 4) % 1)
+				else (layer - 1) * 0.4
+			previous = point
+		end
+	end
+end
+
+local scale = create("UIScale", { Parent = window })
+local function fitScale(): number
+	local view = camera.ViewportSize
+	return math.min(1, (view.X - 20) / 540, (view.Y - 20) / 500)
+end
+connect(camera:GetPropertyChangedSignal("ViewportSize"), function()
+	scale.Scale = fitScale()
+end)
+
+local openButton = button({
+	Text = "CH",
+	BackgroundColor3 = Theme.Panel,
+	Position = UDim2.new(0, 12, 0.4, 0),
+	Size = UDim2.fromOffset(48, 48),
+	TextSize = 18,
+	Visible = false,
+	Parent = gui,
+})
+corner(openButton, 24)
+stroke(openButton, Theme.Accent, 2)
+
+local function setMenuVisible(visible: boolean)
+	window.Visible = visible
+	openButton.Visible = not visible
+	if visible then
+		scale.Scale = fitScale() * 0.9
+		tween(scale, { Scale = fitScale() }, 0.25)
+	end
+end
+
+-- frees the mouse in first person while the menu is open
+button({ Modal = true, Text = "", BackgroundTransparency = 1, Size = UDim2.fromOffset(0, 0), Parent = window })
+
+local titleBar = create("Frame", {
+	Active = true,
+	BackgroundTransparency = 1,
+	Size = UDim2.new(1, 0, 0, 28),
+	Parent = window,
+})
+label({
+	Text = "CatHub",
+	Position = UDim2.fromOffset(18, 0),
+	Size = UDim2.new(1, -20, 1, 0),
+	TextSize = 15,
+	Parent = titleBar,
+})
+
+local minimize = button({
+	Text = "-",
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, -14, 0, 3),
+	Size = UDim2.fromOffset(32, 23),
+	TextSize = 20,
+	Parent = titleBar,
+})
+corner(minimize, 6)
+connect(minimize.Activated, function()
+	setMenuVisible(false)
+end)
+
+-- a drag moves the CH button; only a tap opens the menu
+local pressStart, buttonOrigin, wasDragged = Vector3.zero, openButton.Position, false
+draggable(openButton, function(position)
+	pressStart, buttonOrigin, wasDragged = position, openButton.Position, false
+end, function(position)
+	local delta = position - pressStart
+	if delta.Magnitude > 8 then
+		wasDragged = true
+		openButton.Position = buttonOrigin + UDim2.fromOffset(delta.X, delta.Y)
+	end
+end)
+connect(openButton.Activated, function()
+	if not wasDragged then
+		setMenuVisible(true)
+	end
+end)
+
+local floating = true
+local watermarkBase = UDim2.fromOffset(12, 12)
+local cardBase = UDim2.new(0, 12, 1, -12)
+
+local function movable(object: GuiObject, getBase: () -> UDim2, setBase: (UDim2) -> ())
+	object.Active = true
+	local start, origin = Vector3.zero, getBase()
+	draggable(object, function(position)
+		start, origin = position, getBase()
+	end, function(position)
+		local delta = position - start
+		setBase(origin + UDim2.fromOffset(delta.X, delta.Y))
+	end)
+end
+movable(watermark, function() return watermarkBase end, function(value) watermarkBase = value end)
+movable(card, function() return cardBase end, function(value) cardBase = value end)
+local basePosition = window.Position
+local dragOrigin, baseOrigin = Vector3.zero, basePosition
+draggable(titleBar, function(position)
+	dragOrigin, baseOrigin = position, basePosition
+end, function(position)
+	local delta = position - dragOrigin
+	basePosition = baseOrigin + UDim2.fromOffset(delta.X, delta.Y)
+end)
+
+local tabBar = create("Frame", {
+	BackgroundColor3 = Theme.Panel,
+	BorderSizePixel = 0,
+	Position = UDim2.fromOffset(8, 28),
+	Size = UDim2.new(1, -16, 0, 30),
+	Parent = window,
+})
+stroke(tabBar)
+corner(tabBar, 8)
+list(tabBar, 0, Enum.FillDirection.Horizontal)
+table.insert(panels, tabBar)
+
+local body = create("Frame", {
+	BackgroundTransparency = 1,
+	ClipsDescendants = true,
+	Position = UDim2.fromOffset(8, 64),
+	Size = UDim2.new(1, -16, 1, -72),
+	Parent = window,
+})
+
+---------------------------------------------------------------- tabs, sections, controls
+
+local tabs = {}
+
+local function selectTab(chosen)
+	for _, tab in tabs do
+		local active = tab == chosen
+		tab.page.Visible = active
+		tween(tab.button, {
+			BackgroundColor3 = if active then Theme.Element else Theme.Panel,
+			TextColor3 = if active then Theme.Text else Theme.Muted,
+		})
+	end
+	chosen.page.Position = UDim2.fromOffset(0, 16)
+	tween(chosen.page, { Position = UDim2.new() }, 0.25)
+end
+
+local function column(parent: Instance, x: UDim2): ScrollingFrame
+	local frame = create("ScrollingFrame", {
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		CanvasSize = UDim2.new(),
+		Position = x,
+		ScrollBarImageColor3 = Theme.Accent,
+		ScrollBarThickness = 2,
+		Size = UDim2.new(0.5, -3, 1, 0),
+		Parent = parent,
+	})
+	list(frame, 6)
+	padding(frame, 1)
+	return frame
+end
+
+local function addTab(name: string)
+	local tabButton = button({
+		Text = name,
+		BackgroundColor3 = Theme.Panel,
+		BackgroundTransparency = 0.3,
+		TextColor3 = Theme.Muted,
+		Size = UDim2.new(0.25, 0, 1, 0),
+		Parent = tabBar,
+	})
+	local page = create("Frame", {
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		Visible = false,
+		Parent = body,
+	})
+	local tab = {
+		button = tabButton,
+		page = page,
+		left = column(page, UDim2.new()),
+		right = column(page, UDim2.new(0.5, 3, 0, 0)),
+	}
+	table.insert(tabs, tab)
+	connect(tabButton.Activated, function()
+		selectTab(tab)
+	end)
+	return tab
+end
+
+local function addSection(parent: ScrollingFrame, title: string): Frame
+	local section = create("Frame", {
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = Theme.Panel,
+		BorderSizePixel = 0,
+		LayoutOrder = #parent:GetChildren(),
+		Size = UDim2.new(1, -4, 0, 0),
+		Parent = parent,
+	})
+	stroke(section)
+	corner(section, 8)
+	list(section, 6)
+	padding(section, 8)
+	table.insert(panels, section)
+	label({ Text = title, Size = UDim2.new(1, 0, 0, 16), TextSize = 14, Parent = section })
+	create("Frame", {
+		BackgroundColor3 = Theme.Border,
+		BorderSizePixel = 0,
+		LayoutOrder = 1,
+		Size = UDim2.new(1, 0, 0, 1),
+		Parent = section,
+	})
+	return section
+end
+
+local function row(section: Frame, height: number): Frame
+	return create("Frame", {
+		BackgroundTransparency = 1,
+		LayoutOrder = #section:GetChildren(),
+		Size = UDim2.new(1, 0, 0, height),
+		Parent = section,
+	})
+end
+
+local function addToggle(section: Frame, name: string, default: boolean, callback: (boolean) -> ())
+	local holder = row(section, 16)
+	local hit = button({ Text = "", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = holder })
+	local box = create("Frame", {
+		BackgroundColor3 = Theme.Element,
+		BorderSizePixel = 0,
+		Position = UDim2.fromOffset(1, 2),
+		Size = UDim2.fromOffset(12, 12),
+		Parent = hit,
+	})
+	stroke(box)
+	label({ Text = name, Position = UDim2.fromOffset(22, 0), Size = UDim2.new(1, -22, 1, 0), Parent = hit })
+
+	local value = default
+	local function set(new: boolean)
+		value = new
+		tween(box, { BackgroundColor3 = if value then Theme.Accent else Theme.Element })
+		task.spawn(callback, value)
+	end
+	connect(hit.Activated, function()
+		set(not value)
+	end)
+	set(default)
+	return set
+end
+
+local function addSlider(section, name, min, max, default, step, suffix, callback)
+	local holder = row(section, 32)
+	label({ Text = name, Size = UDim2.new(1, 0, 0, 14), Parent = holder })
+	local bar = button({ Text = "", Position = UDim2.fromOffset(0, 17), Size = UDim2.new(1, 0, 0, 14), Parent = holder })
+	stroke(bar)
+	local fill = create("Frame", { BackgroundColor3 = Theme.Accent, BorderSizePixel = 0, Parent = bar })
+	local readout = label({
+		Size = UDim2.fromScale(1, 1),
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextStrokeTransparency = 0.3,
+		ZIndex = 2,
+		Parent = bar,
+	})
+	local places = math.max(0, math.ceil(-math.log10(step)))
+	local function set(raw: number)
+		local value = math.clamp(min + math.round((raw - min) / step) * step, min, max)
+		tween(fill, { Size = UDim2.fromScale((value - min) / (max - min), 1) }, 0.08)
+		readout.Text = string.format(`%.{places}f`, value) .. suffix
+		task.spawn(callback, value)
+	end
+	local function fromPointer(position: Vector3)
+		local ratio = math.clamp((position.X - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+		set(min + (max - min) * ratio)
+	end
+	draggable(bar, fromPointer, fromPointer)
+	set(default)
+	return set
+end
+
+local function addButton(section: Frame, name: string, callback: () -> ())
+	local holder = row(section, 24)
+	local hit = button({ Text = name, Size = UDim2.fromScale(1, 1), Parent = holder })
+	stroke(hit)
+	connect(hit.MouseEnter, function()
+		tween(hit, { BackgroundColor3 = Theme.Border })
+	end)
+	connect(hit.MouseLeave, function()
+		tween(hit, { BackgroundColor3 = Theme.Element })
+	end)
+	connect(hit.Activated, function()
+		hit.BackgroundColor3 = Theme.Accent
+		tween(hit, { BackgroundColor3 = Theme.Element })
+		task.spawn(callback)
+	end)
+end
+
+local function addDropdown(section, name, options, default, callback)
+	local holder = row(section, 0)
+	holder.AutomaticSize = Enum.AutomaticSize.Y
+	list(holder, 3)
+	label({ Text = name, Size = UDim2.new(1, 0, 0, 14), Parent = holder })
+	local head = button({ Text = default, LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 22), Parent = holder })
+	stroke(head)
+	local menu = create("Frame", {
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = Theme.Element,
+		BorderSizePixel = 0,
+		LayoutOrder = 2,
+		Size = UDim2.new(1, 0, 0, 0),
+		Visible = false,
+		Parent = holder,
+	})
+	stroke(menu)
+	list(menu, 0)
+	for index, option in options do
+		local entry = button({ Text = option, LayoutOrder = index, Size = UDim2.new(1, 0, 0, 20), Parent = menu })
+		connect(entry.Activated, function()
+			head.Text = option
+			menu.Visible = false
+			task.spawn(callback, option)
+		end)
+	end
+	connect(head.Activated, function()
+		menu.Visible = not menu.Visible
+	end)
+	return head
+end
+
+local function addTextbox(section: Frame, placeholder: string, callback: (string) -> ())
+	local holder = row(section, 24)
+	local box = create("TextBox", {
+		BackgroundColor3 = Theme.Element,
+		BorderSizePixel = 0,
+		ClearTextOnFocus = false,
+		ClipsDescendants = true,
+		Font = FONT,
+		PlaceholderColor3 = Theme.Muted,
+		PlaceholderText = placeholder,
+		Size = UDim2.fromScale(1, 1),
+		Text = "",
+		TextColor3 = Theme.Text,
+		TextSize = 13,
+		Parent = holder,
+	})
+	stroke(box)
+	connect(box.FocusLost, function(enterPressed)
+		if enterPressed and box.Text ~= "" then
+			task.spawn(callback, box.Text)
+			box.Text = ""
+		end
+	end)
+end
+
+local function addParagraph(section: Frame, title: string, text: string)
+	local holder = row(section, 0)
+	holder.AutomaticSize = Enum.AutomaticSize.Y
+	list(holder, 3)
+	label({ Text = title, Size = UDim2.new(1, 0, 0, 14), Parent = holder })
+	label({
+		AutomaticSize = Enum.AutomaticSize.Y,
+		LayoutOrder = 1,
+		Size = UDim2.new(1, 0, 0, 0),
+		Text = text,
+		TextColor3 = Theme.Muted,
+		TextSize = 12,
+		TextWrapped = true,
+		Parent = holder,
+	})
+end
+
+local binds = {}
+local listening = nil
+
+-- required = true means the key cannot be cleared and always fires
+local function addKeybind(section, name, default: Enum.KeyCode, required: boolean, action: () -> ())
+	local holder = row(section, 18)
+	label({ Text = name, Size = UDim2.new(1, -80, 1, 0), Parent = holder })
+	local keyButton = button({
+		Text = default.Name,
+		Position = UDim2.new(1, -76, 0, 0),
+		Size = UDim2.fromOffset(76, 18),
+		TextSize = 11,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Parent = holder,
+	})
+	stroke(keyButton)
+	local bind = { key = default, action = action, required = required }
+	table.insert(binds, bind)
+	connect(keyButton.Activated, function()
+		if listening then
+			return
+		end
+		keyButton.Text = "..."
+		listening = function(key)
+			if key == Enum.KeyCode.Backspace then
+				if not required then
+					bind.key = nil
+				end
+			else
+				bind.key = key
+			end
+			keyButton.Text = if bind.key then bind.key.Name else "None"
+		end
+	end)
+end
+
+connect(UserInputService.InputBegan, function(input, processed)
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then
+		return
+	end
+	if listening then
+		listening(input.KeyCode)
+		listening = nil
+		return
+	end
+	if UserInputService:GetFocusedTextBox() then
+		return
+	end
+	for _, bind in binds do
+		if bind.key == input.KeyCode and (bind.required or not processed) then
+			task.spawn(bind.action)
+		end
+	end
+end)
+
+---------------------------------------------------------------- smooth fly
+
+local flySpeed = 50
+local smoothness = 0.2 -- lower = smoother but slower response
+
+local bodyVelocity: BodyVelocity? = nil
+local bodyGyro: BodyGyro? = nil
+local flyHumanoid: Humanoid? = nil
+
+local function stopFly()
+	if bodyVelocity then
+		bodyVelocity:Destroy()
+		bodyVelocity = nil
+	end
+	if bodyGyro then
+		bodyGyro:Destroy()
+		bodyGyro = nil
+	end
+	if flyHumanoid then
+		flyHumanoid.PlatformStand = false
+		flyHumanoid = nil
+	end
+end
+
+local function startFly(): boolean
+	local h = humanoid()
+	local rootPart = h and h.RootPart
+	if not rootPart or h.Health <= 0 then
+		return false
+	end
+	stopFly()
+
+	bodyVelocity = create("BodyVelocity", {
+		MaxForce = Vector3.new(1e5, 1e5, 1e5),
+		Velocity = Vector3.zero,
+		Parent = rootPart,
+	})
+	bodyGyro = create("BodyGyro", {
+		MaxTorque = Vector3.new(1e5, 1e5, 1e5),
+		P = 1e4,
+		D = 500,
+		CFrame = rootPart.CFrame,
+		Parent = rootPart,
+	})
+	flyHumanoid = h
+	h.PlatformStand = true
+	return true
+end
+
+local function updateFly()
+	if not bodyVelocity or not bodyGyro then
+		return
+	end
+
+	local moveDirection = Vector3.zero
+	local forward = camera.CFrame.LookVector
+	local right = camera.CFrame.RightVector
+
+	if not UserInputService:GetFocusedTextBox() then
+		if UserInputService:IsKeyDown(Enum.KeyCode.W) then
+			moveDirection += forward
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.S) then
+			moveDirection -= forward
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.D) then
+			moveDirection += right
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.A) then
+			moveDirection -= right
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+			moveDirection += Vector3.new(0, 1, 0)
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+			moveDirection -= Vector3.new(0, 1, 0)
+		end
+	end
+
+	bodyVelocity.Velocity = bodyVelocity.Velocity:Lerp(moveDirection * flySpeed, smoothness)
+	bodyGyro.CFrame = camera.CFrame
+end
+
+---------------------------------------------------------------- R6 dances and emotes
+
+local EMOTES = {
+	{ "Dance 1A", 182435998, true },
+	{ "Dance 1B", 182491037, true },
+	{ "Dance 1C", 182491065, true },
+	{ "Dance 2A", 182436842, true },
+	{ "Dance 2B", 182491248, true },
+	{ "Dance 2C", 182491277, true },
+	{ "Dance 3A", 182436935, true },
+	{ "Dance 3B", 182491368, true },
+	{ "Dance 3C", 182491423, true },
+	{ "Wave", 128777973, false },
+	{ "Point", 128853357, false },
+	{ "Cheer", 129423030, false },
+	{ "Laugh", 129423131, false },
+}
+
+local currentTrack: AnimationTrack? = nil
+
+-- Dances written in code: they move the R6 joints directly
+local rad, sin, abs = math.rad, math.sin, math.abs
+local poseDance = nil
+local poseStart = 0
+
+local function limb(side: number, forward: number, out: number): CFrame
+	return CFrame.Angles(rad(-out), 0, rad(forward * side))
+end
+-- returns: right arm, left arm, right leg, left leg, torso, head
+local function pose(ra, la, rl, ll, torso, head)
+	return { ["Right Shoulder"] = ra, ["Left Shoulder"] = la, ["Right Hip"] = rl, ["Left Hip"] = ll,
+		RootJoint = torso or CFrame.identity, Neck = head or CFrame.identity }
+end
+local R, L = 1, -1
+
+local POSES = {
+	{ "Robot", function(t)
+		local k = math.floor(t * 3) % 2
+		return pose(limb(R, k * 90, 0), limb(L, (1 - k) * 90, 0), limb(R, 0, 0), limb(L, 0, 0),
+			CFrame.Angles(0, 0, rad(k * 30 - 15)), CFrame.Angles(0, 0, rad(15 - k * 30)))
+	end },
+	{ "Jumping Jacks", function(t)
+		local k = abs(sin(t * 5))
+		return pose(limb(R, 0, k * 170), limb(L, 0, k * 170), limb(R, 0, k * 30), limb(L, 0, k * 30),
+			CFrame.new(0, 0, k * 0.6))
+	end },
+	{ "Disco", function(t)
+		local up = sin(t * 5) > 0
+		return pose(limb(R, 0, if up then 140 else 30), limb(L, 0, 30), limb(R, 0, 8), limb(L, 0, 8),
+			CFrame.Angles(0, rad(sin(t * 5) * 10), rad(sin(t * 2.5) * 20)))
+	end },
+	{ "Floss", function(t)
+		local k = sin(t * 7)
+		local front = if sin(t * 3.5) > 0 then 30 else -30
+		return pose(limb(R, front, k * 45), limb(L, front, -k * 45), limb(R, 0, 5), limb(L, 0, 5),
+			CFrame.Angles(0, rad(-k * 12), 0))
+	end },
+	{ "Headbang", function(t)
+		local k = abs(sin(t * 7))
+		return pose(limb(R, 70 + k * 30, 0), limb(L, 70 + k * 30, 0), limb(R, 0, 10), limb(L, 0, 10),
+			CFrame.Angles(rad(k * 15), 0, 0), CFrame.Angles(rad(k * 40), 0, 0))
+	end },
+	{ "Zombie Shuffle", function(t)
+		local k = sin(t * 4)
+		return pose(limb(R, 90 + k * 10, 0), limb(L, 90 - k * 10, 0), limb(R, k * 20, 0), limb(L, -k * 20, 0),
+			CFrame.Angles(0, rad(k * 8), 0), CFrame.Angles(0, rad(20), 0))
+	end },
+	{ "Spin", function(t)
+		return pose(limb(R, 0, 90), limb(L, 0, 90), limb(R, 0, 0), limb(L, 0, 0),
+			CFrame.Angles(0, 0, t * 7))
+	end },
+	{ "Bounce", function(t)
+		local k = abs(sin(t * 6))
+		return pose(limb(R, k * 120, 20), limb(L, k * 120, 20), limb(R, 0, k * 12), limb(L, 0, k * 12),
+			CFrame.new(0, 0, k * 0.8))
+	end },
+}
+
+local function setJoints(values)
+	local character = player.Character
+	if not character then
+		return
+	end
+	for _, joint in character:GetDescendants() do
+		if joint:IsA("Motor6D") then
+			local value = values and values[joint.Name]
+			if value then
+				joint.Transform = value
+			elseif not values then
+				joint.Transform = CFrame.identity
+			end
+		end
+	end
+end
+
+local function stopDance()
+	if poseDance then
+		poseDance = nil
+		setJoints(nil)
+	end
+	if currentTrack then
+		currentTrack:Stop(0.2)
+		currentTrack = nil
+	end
+end
+
+local function playAnimation(id: number, looped: boolean)
+	local h = humanoid()
+	if not h then
+		return
+	end
+	if h.RigType ~= Enum.HumanoidRigType.R6 then
+		notify("These dances need an R6 avatar.")
+		return
+	end
+	stopDance()
+	local animator = h:FindFirstChildOfClass("Animator") or create("Animator", { Parent = h })
+	local animation = create("Animation", { AnimationId = "rbxassetid://" .. id })
+	local ok, track = pcall(animator.LoadAnimation, animator, animation)
+	if not ok then
+		notify("Could not load animation " .. id)
+		return
+	end
+	track.Priority = Enum.AnimationPriority.Action
+	track.Looped = looped
+	track:Play(0.2)
+	currentTrack = track
+end
+
+---------------------------------------------------------------- highlights
+
+local highlightFolder = create("Folder", { Name = "CatHubHighlights", Parent = workspace })
+local highlights: { [Player]: Highlight } = {}
+local newcomers: { [Player]: number } = {} -- [player] = time they joined
+local OUTLINES = {
+	Green = Color3.fromRGB(0, 255, 100),
+	Grey = Color3.fromRGB(200, 200, 200),
+	White = Color3.fromRGB(255, 255, 255),
+	Blue = Color3.fromRGB(70, 140, 255),
+	Purple = Color3.fromRGB(170, 90, 255),
+}
+local ALERT_COLOR = Color3.fromRGB(255, 50, 50)
+
+-- CatHub's creator gets a tag and highlight on the screens of other people running it
+local OWNER_NAME = "Catz_M30W"
+local OWNER_COLOR = Color3.fromRGB(255, 200, 60)
+local ownerTag: BillboardGui? = nil
+local ownerHighlight: Highlight? = nil
+local ownerHere = false
+
+local function updateOwnerTag()
+	local owner = Players:FindFirstChild(OWNER_NAME)
+	if owner == player then
+		owner = nil -- the owner doesn't see their own tag
+	end
+	local character = owner and owner.Character
+	local head = character and character:FindFirstChild("Head")
+	if owner and not ownerHere then
+		notify("The CatHub owner is in this game!", 5)
+	end
+	ownerHere = owner ~= nil
+
+	if not head then
+		if ownerTag then
+			ownerTag:Destroy()
+			ownerTag = nil
+		end
+		if ownerHighlight then
+			ownerHighlight:Destroy()
+			ownerHighlight = nil
+		end
+		return
+	end
+
+	if not ownerTag or ownerTag.Parent ~= highlightFolder then
+		ownerTag = create("BillboardGui", {
+			AlwaysOnTop = true,
+			Size = UDim2.fromOffset(120, 30),
+			StudsOffset = Vector3.new(0, 2.5, 0),
+			Parent = highlightFolder,
+		})
+		label({ Text = "Owner", Size = UDim2.fromScale(1, 1), TextColor3 = OWNER_COLOR, TextSize = 20,
+			TextStrokeTransparency = 0, TextXAlignment = Enum.TextXAlignment.Center, Parent = ownerTag })
+	end
+	if not ownerHighlight or ownerHighlight.Parent ~= highlightFolder then
+		ownerHighlight = create("Highlight", {
+			FillColor = OWNER_COLOR,
+			FillTransparency = 0.7,
+			OutlineColor = OWNER_COLOR,
+			Parent = highlightFolder,
+		})
+	end
+	ownerTag.Adornee = head
+	ownerHighlight.Adornee = character
+end
+local outlineColor = OUTLINES.Green
+local highlightAll = false
+local joinAlerts = true
+
+local function removeHighlight(other: Player)
+	if highlights[other] then
+		highlights[other]:Destroy()
+		highlights[other] = nil
+	end
+end
+
+-- runs every frame, so respawns and late character loads are picked up at once
+local function updateHighlights()
+	for other in highlights do
+		if other.Parent ~= Players then
+			removeHighlight(other)
+		end
+	end
+	for _, other in Players:GetPlayers() do
+		if other == player then
+			continue
+		end
+		local character = other.Character
+		local wanted = highlightAll and other.Name ~= OWNER_NAME
+		if wanted and character then
+			local highlight = highlights[other]
+			if not highlight or highlight.Parent ~= highlightFolder then
+				removeHighlight(other)
+				highlight = create("Highlight", {
+					FillTransparency = 1, -- outline only
+					OutlineColor = Color3.fromRGB(200, 200, 200),
+					OutlineTransparency = 0,
+					DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+					Parent = highlightFolder,
+				})
+				highlights[other] = highlight
+			end
+			highlight.Adornee = character
+			-- new players stay red for 3 seconds, then switch to the normal colour
+			local joined = newcomers[other]
+			highlight.OutlineColor = if joined and os.clock() - joined < 3 then ALERT_COLOR else outlineColor
+		else
+			removeHighlight(other)
+		end
+	end
+end
+
+connect(Players.PlayerAdded, function(other)
+	newcomers[other] = os.clock()
+	if joinAlerts then
+		joinAlert(other)
+	end
+end)
+connect(Players.PlayerRemoving, function(other)
+	removeHighlight(other)
+	newcomers[other] = nil
+	if joinAlerts then
+		notify(`{other.DisplayName} left`)
+	end
+end)
+
+---------------------------------------------------------------- menu: Player
+
+local playerTab = addTab("Player")
+local visualsTab = addTab("Visuals")
+local miscTab = addTab("Misc")
+local settingsTab = addTab("Settings")
+
+local movement = addSection(playerTab.left, "Movement")
+local speed, jump = 16, 50
+local function applyMovement()
+	local h = humanoid()
+	if h then
+		h.WalkSpeed = speed
+		h.UseJumpPower = true
+		h.JumpPower = jump
+	end
+end
+local setSpeed = addSlider(movement, "Walk Speed", 8, 100, 16, 1, "", function(value)
+	speed = value
+	applyMovement()
+end)
+addSlider(movement, "Jump Power", 30, 150, 50, 1, "", function(value)
+	jump = value
+	applyMovement()
+end)
+
+local flying = false
+local setFly
+local flight = addSection(playerTab.left, "Smooth Fly")
+setFly = addToggle(flight, "Fly", false, function(value)
+	flying = value
+	if value then
+		if not startFly() then
+			setFly(false)
+		end
+	else
+		stopFly()
+	end
+end)
+addSlider(flight, "Fly Speed", 10, 500, 50, 5, "", function(value)
+	flySpeed = value
+end)
+addKeybind(flight, "Fly Key", Enum.KeyCode.F, false, function()
+	setFly(not flying)
+end)
+addParagraph(flight, "Controls", "WASD to move, Space for up, Left Ctrl for down.")
+
+local actions = addSection(playerTab.right, "Actions (R6)")
+addButton(actions, "Stop Dancing", stopDance)
+for _, emote in EMOTES do
+	addButton(actions, emote[1], function()
+		playAnimation(emote[2], emote[3])
+	end)
+end
+addTextbox(actions, "Your animation ID + Enter", function(text)
+	local id = tonumber(text)
+	if id then
+		playAnimation(id, true)
+	end
+end)
+
+connect(player.CharacterAdded, function(character)
+	currentTrack = nil
+	poseDance = nil
+	if flying then
+		setFly(false)
+	end
+	character:WaitForChild("Humanoid")
+	applyMovement()
+end)
+
+---------------------------------------------------------------- menu: Visuals
+
+local players = addSection(visualsTab.left, "Players")
+local highlighting = false
+local setHighlight = addToggle(players, "Highlight All Players", false, function(value)
+	highlighting = value
+	highlightAll = value
+end)
+addKeybind(players, "Highlight Key", Enum.KeyCode.H, false, function()
+	setHighlight(not highlighting)
+end)
+addDropdown(players, "Outline Color", { "Green", "Grey", "White", "Blue", "Purple" }, "Green", function(choice)
+	outlineColor = OUTLINES[choice]
+end)
+addToggle(players, "New Player Alerts", true, function(value)
+	joinAlerts = value
+end)
+addParagraph(players, "New players", "Alerts only show a pop-up. Outlines appear only while Highlight All Players is on; new joiners flash red first.")
+
+local cameraSection = addSection(visualsTab.left, "Camera")
+addSlider(cameraSection, "Field of View", 60, 110, 70, 1, "", function(value)
+	camera.FieldOfView = value
+end)
+
+local world = addSection(visualsTab.right, "World")
+addSlider(world, "Time of Day", 0, 24, Lighting.ClockTime, 0.1, "h", function(value)
+	Lighting.ClockTime = value
+end)
+addToggle(world, "Shadows", Lighting.GlobalShadows, function(value)
+	Lighting.GlobalShadows = value
+end)
+
+---------------------------------------------------------------- menu: Misc
+
+local general = addSection(miscTab.left, "General")
+local utility = addSection(miscTab.right, "Utility")
+
+local consoleLines = {}
+local console = label({
+	BackgroundColor3 = Theme.Background,
+	BackgroundTransparency = 0,
+	ClipsDescendants = true,
+	Size = UDim2.new(1, 0, 0, 120),
+	TextSize = 11,
+	TextWrapped = true,
+	TextYAlignment = Enum.TextYAlignment.Bottom,
+	Text = "",
+})
+local function log(text: string)
+	table.insert(consoleLines, "> " .. text)
+	while #consoleLines > 9 do
+		table.remove(consoleLines, 1)
+	end
+	console.Text = table.concat(consoleLines, "\n")
+end
+
+local debugMode = false
+addToggle(general, "Enable Debug Mode", false, function(value)
+	debugMode = value
+	debugLabel.Visible = value
+	log("Debug mode " .. (value and "on" or "off"))
+end)
+addSlider(general, "UI Opacity", 40, 100, 100, 1, "%", function(value)
+	for _, panel in panels do
+		panel.BackgroundTransparency = 1 - value / 100
+	end
+end)
+addButton(general, "Reset Camera", function()
+	camera.CameraType = Enum.CameraType.Custom
+	camera.CameraSubject = humanoid()
+end)
+addButton(general, "Respawn", function()
+	local h = humanoid()
+	if h then
+		h.Health = 0
+	end
+end)
+
+console.LayoutOrder = #utility:GetChildren()
+console.Parent = utility
+stroke(console)
+addButton(utility, "Clear Console", function()
+	table.clear(consoleLines)
+	console.Text = ""
+end)
+addTextbox(utility, "Command Input + Enter", function(text)
+	log(text)
+	local command, argument = text:lower():match("^(%S+)%s*(.*)$")
+	if command == "help" then
+		log("speed N, fly, highlight, dance N, stop, clear")
+	elseif command == "speed" and tonumber(argument) then
+		setSpeed(tonumber(argument))
+	elseif command == "fly" then
+		setFly(not flying)
+	elseif command == "highlight" then
+		setHighlight(not highlighting)
+	elseif command == "dance" and EMOTES[tonumber(argument) or 0] then
+		local emote = EMOTES[tonumber(argument)]
+		playAnimation(emote[2], emote[3])
+	elseif command == "stop" then
+		stopDance()
+	elseif command == "clear" then
+		table.clear(consoleLines)
+		console.Text = ""
+	else
+		log("Unknown command. Type help")
+	end
+end)
+
+---------------------------------------------------------------- menu: Settings
+
+local general2 = addSection(settingsTab.left, "Settings")
+addKeybind(general2, "Toggle Menu", Enum.KeyCode.RightShift, true, function()
+	setMenuVisible(not window.Visible)
+end)
+addParagraph(
+	general2,
+	"Instructions",
+	"Drag the title bar to move the menu. Click a key box, then press a new key. Backspace clears optional keys. Press Enter to send text boxes."
+)
+addToggle(general2, "Watermark", true, function(value)
+	watermark.Visible = value
+end)
+addToggle(general2, "Player Card", true, function(value)
+	card.Visible = value
+end)
+addToggle(general2, "Floating Animation", true, function(value)
+	floating = value
+end)
+
+local led = addSection(settingsTab.right, "LED Border")
+addToggle(led, "Moving Lights", true, function(value)
+	LED.Enabled = value
+end)
+local colorHead = addDropdown(led, "Color", { "Grey", "White", "Red", "Blue", "Green", "Purple", "Rainbow", "Custom" }, "Grey", function(choice)
+	LED.Preset = choice
+end)
+addSlider(led, "Light Speed", 0, 360, 90, 5, "", function(value)
+	LED.Speed = value
+end)
+addDropdown(led, "Hub Border Style", { "Waves", "Double Waves", "Chasing Lights", "Heartbeat", "Solid" }, "Waves", function(choice)
+	LED.Style = choice
+end)
+addSlider(led, "Wave Height", 2, 20, 8, 1, "", function(value)
+	LED.Height = value
+end)
+addSlider(led, "Wave Count", 8, 40, 24, 1, "", function(value)
+	LED.Count = value
+end)
+addSlider(led, "Wave Thickness", 1, 8, 3, 1, "", function(value)
+	LED.Thickness = value
+end)
+addToggle(led, "Shooting Glow", true, function(value)
+	shooting = value
+end)
+local slidersReady = false
+for index, name in { "Custom Red", "Custom Green", "Custom Blue" } do
+	addSlider(led, name, 0, 255, 150, 1, "", function(value)
+		LED.Custom[index] = value
+		if slidersReady then -- moving a slider switches to your custom colour
+			LED.Preset = "Custom"
+			colorHead.Text = "Custom"
+		end
+	end)
+end
+slidersReady = true
+
+local coded = addSection(playerTab.left, "More Dances (R6)")
+addParagraph(coded, "Note", "Made in code, so only you can see these.")
+for _, dance in POSES do
+	addButton(coded, dance[1], function()
+		local h = humanoid()
+		if h and h.RigType == Enum.HumanoidRigType.R6 then
+			stopDance()
+			poseDance, poseStart = dance[2], os.clock()
+		else
+			notify("These dances need an R6 avatar.")
+		end
+	end)
+end
+
+addButton(general2, "Reset Positions", function()
+	basePosition = UDim2.fromScale(0.5, 0.5)
+	watermarkBase = UDim2.fromOffset(12, 12)
+	cardBase = UDim2.new(0, 12, 1, -12)
+	openButton.Position = UDim2.new(0, 12, 0.4, 0)
+end)
+
+local credits = addSection(settingsTab.left, "Credits")
+addParagraph(credits, "Made by", "Discord: ueyo.\nRoblox: Catz_M30W")
+
+local danger = addSection(settingsTab.left, "Unload")
+addButton(danger, "Unload CatHub", function()
+	stopFly()
+	stopDance()
+	highlightFolder:Destroy()
+	for _, connection in connections do
+		connection:Disconnect()
+	end
+	gui:Destroy()
+end)
+
+-- runs after the normal animations, so the coded dance wins
+connect(RunService.PreSimulation, function()
+	if poseDance then
+		setJoints(poseDance(os.clock() - poseStart))
+	end
+end)
+
+---------------------------------------------------------------- main loop
+
+local frames, elapsed = 0, 0
+connect(RunService.RenderStepped, function(dt)
+	updateGlow(dt)
+	updateRing(dt)
+	updateFly()
+	updateHighlights()
+	updateOwnerTag()
+
+	if poseDance or (currentTrack and currentTrack.IsPlaying) then
+		local h = humanoid()
+		if h and h.MoveDirection.Magnitude > 0 then
+			stopDance()
+		end
+	end
+
+	-- gentle floating motion
+	local t = os.clock()
+	local function bob(offset: number): number
+		return if floating then math.sin(t * 1.6 + offset) * 3 else 0
+	end
+	window.Position = basePosition + UDim2.fromOffset(0, bob(0))
+	watermark.Position = watermarkBase + UDim2.fromOffset(0, bob(2))
+	card.Position = cardBase + UDim2.fromOffset(0, bob(4))
+
+	frames += 1
+	elapsed += dt
+	if elapsed >= 0.5 then
+		local fps = math.round(frames / elapsed)
+		frames, elapsed = 0, 0
+		watermark.Text = `CatHub | {player.Name} | {os.date("%H:%M:%S")}`
+		if debugMode then
+			local root = humanoid() and humanoid().RootPart
+			local position = if root then root.Position else Vector3.zero
+			debugLabel.Text = string.format(
+				"FPS %d | Ping %d ms | %.0f, %.0f, %.0f",
+				fps,
+				player:GetNetworkPing() * 1000,
+				position.X,
+				position.Y,
+				position.Z
+			)
+		end
+	end
+end)
+
+scale.Scale = fitScale()
+selectTab(playerTab)
+setMenuVisible(true)
+notify("CatHub loaded. Press - to minimize, CH to reopen.", 5)
